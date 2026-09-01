@@ -1,0 +1,14 @@
+# Claude Launcher — project list
+#
+# One absolute path per line. Each path is a folder the launcher will open in
+# its own Terminal window running `claude`.
+#
+# The launcher reads/writes the real list at:
+#   claude-launch-projects.txt   (created on first run; kept out of git)
+#
+# Copy this file to claude-launch-projects.txt and edit, or just add projects
+# from the launcher menu.
+
+/Users/you/Documents/Projects/my-web-app
+/Users/you/Documents/Projects/data-pipeline
+/Users/you/Documents/Projects/notes

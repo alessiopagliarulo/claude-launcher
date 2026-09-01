@@ -1,0 +1,17 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+
+# Local backups the launcher creates on upgrade
+*.bak-*
+*.bak
+
+# Personal project list (each user generates their own from the example)
+claude-launch-projects.txt
+
+# Editor / tooling
+.vscode/
+.idea/
+*.swp
