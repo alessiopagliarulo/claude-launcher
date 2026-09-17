@@ -12,9 +12,12 @@
 # Run by double-clicking this file in Finder, or by typing:  claude-all
 #
 # The project list lives in:  ~/.claude-launch-projects.txt  (one path per line)
-# Edit it from inside the launcher (add/del) or by hand.
+# Edit it from inside the launcher (add/del) or by hand. Folders you said no to
+# in `refresh`, or removed with `del`, go in ~/.claude-launch-ignore.txt so they
+# are never offered again.
 
 CONFIG="$HOME/.claude-launch-projects.txt"
+IGNORE_FILE="$HOME/.claude-launch-ignore.txt"
 MONITOR_STATE="$HOME/.claude-launch-monitor-state"
 
 # Settings written by the installer ("Install Claude Launcher.command"), which
@@ -44,6 +47,26 @@ log_debug() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$DEBUG_LOG"; }
 # connected display's real geometry from NSScreen (which already accounts for
 # the Dock, the notch/menu bar, and multi-monitor arrangement) instead of the
 # old single hard-coded menu-bar margin.
+
+# ---- Reference panel -------------------------------------------------------
+# A always-on cheat sheet pinned to the LEFT edge, listing the planning skills
+# and the agent tooling. Terminals tile into whatever width is left over.
+#
+# RESERVE_LEFT is the width in points carved out of the left of the display the
+# fleet tiles onto. 0 turns the whole feature off and restores the old
+# full-width behaviour. It is the first VERTICAL reservation in the launcher;
+# EXT_MENUBAR and dockGap (both in retile) reserve horizontal bands the same
+# way, and this deliberately mirrors their shape.
+RESERVE_LEFT="${CLAUDE_LAUNCH_RESERVE_LEFT:-0}"
+
+# The markdown the panel renders, and the title its window carries. The doc sits
+# in $HOME beside the other launcher state (projects, ignore, monitor) rather
+# than in the repo: this repo is public, and the reference describes a personal
+# toolchain. The title must NOT contain any of the glyphs find_orphan_windows
+# sweeps on (⬢ ✳ ✻ ✽ ✢ ✶ ◐ ◓ ◑ ◒), or `exit` would close the panel with the fleet.
+PANEL_DOC="${CLAUDE_LAUNCH_PANEL_DOC:-$HOME/.claude-launch-reference.md}"
+PANEL_TITLE="Toolkit Reference"
+PANEL_WID=""
 
 # ---- Default project list (seeded into the config on first run only) -------
 DEFAULT_PROJECTS=(
@@ -81,6 +104,44 @@ save_projects() {
   local p
   for p in "${projects[@]}"; do
     printf '%s\n' "$p" >> "$CONFIG"
+  done
+}
+
+# ---- Ignore list -----------------------------------------------------------
+# Folders in BASE_DIR that should never be offered by `refresh`: ones you
+# answered no to, and ones you removed with `del`. `add`/`new` take a path back
+# off it. A missing file just means nothing is ignored. Reads tolerate a last
+# line with no trailing newline, since the file may be edited by hand.
+is_ignored() {
+  [[ -n "$1" && -f "$IGNORE_FILE" ]] || return 1
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == "$1" ]] && return 0
+  done < "$IGNORE_FILE"
+  return 1
+}
+
+ignore_path() {
+  [[ -n "$1" ]] || return 0
+  is_ignored "$1" && return 0
+  # Don't glue the new path onto a hand-edited last line that lacks a newline.
+  if [[ -s "$IGNORE_FILE" && -n "$(tail -c 1 "$IGNORE_FILE")" ]]; then
+    echo >> "$IGNORE_FILE"
+  fi
+  printf '%s\n' "$1" >> "$IGNORE_FILE"
+}
+
+unignore_path() {
+  is_ignored "$1" || return 0
+  local -a keep=()
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == "$1" ]] && continue
+    keep+=("$line")
+  done < "$IGNORE_FILE"
+  : > "$IGNORE_FILE"
+  for line in "${keep[@]}"; do
+    printf '%s\n' "$line" >> "$IGNORE_FILE"
   done
 }
 
@@ -617,6 +678,103 @@ infer_target_monitor() {
 #      that breaks across Retina + non-Retina monitors. The Accessibility
 #      `position`/`size` attributes move cleanly across displays, so we use
 #      those to place each window.
+# ---- Reference panel --------------------------------------------------------
+# A Terminal window pinned to the reserved left strip, rendering TOOLKIT-
+# REFERENCE.md through glow's own pager. It is deliberately a Terminal window
+# and not a browser: every placement path in this script is
+# `tell process "Terminal"`, so this reuses the existing positioning code
+# verbatim instead of growing a second one.
+#
+# It is tracked in PANEL_WID only, never in WIN_IDS, so it is not a project
+# window: `prune`, `close`, `exit` and the orphan sweep all leave it alone. Two
+# existing gates already exclude it for free — adopt_existing only adopts ttys
+# running a process named exactly `claude`, and find_orphan_windows matches on
+# the title glyphs that PANEL_TITLE avoids.
+
+panel_is_alive() {
+  [[ -n "$PANEL_WID" ]] || return 1
+  osascript - "$PANEL_WID" <<'OSA' 2>/dev/null | grep -q '^yes$'
+on run argv
+  set theID to (item 1 of argv) as integer
+  tell application "Terminal"
+    try
+      if (count of tabs of window id theID) > 0 then return "yes"
+    end try
+  end tell
+  return "no"
+end run
+OSA
+}
+
+open_panel() {
+  (( RESERVE_LEFT > 0 )) || return 0
+  panel_is_alive && return 0
+
+  if [[ ! -f "$PANEL_DOC" ]]; then
+    printf '  Reference panel: no doc at %s — skipping.\n' "$PANEL_DOC"
+    return 0
+  fi
+
+  # glow renders the markdown; without it fall back to less so the panel still
+  # works on a machine that never installed it.
+  local viewer
+  if command -v glow >/dev/null 2>&1; then
+    viewer="glow -p -w 44 $(printf '%q' "$PANEL_DOC")"
+  else
+    viewer="less -R $(printf '%q' "$PANEL_DOC")"
+  fi
+
+  # Same id-diffing trick open_projects uses: snapshot ids, open, then take the
+  # one that appeared. Reading "front window" here would race with Terminal.
+  local before after
+  before=$(osascript -e 'tell application "Terminal" to get id of every window' 2>/dev/null)
+  osascript - "$viewer" "$PANEL_TITLE" <<'OSA' >/dev/null 2>&1
+on run argv
+  set theCmd to item 1 of argv
+  set theTitle to item 2 of argv
+  tell application "Terminal"
+    do script theCmd
+    delay 0.3
+    try
+      set custom title of selected tab of front window to theTitle
+    end try
+  end tell
+end run
+OSA
+
+  local tries=0
+  while (( tries < 30 )); do
+    after=$(osascript -e 'tell application "Terminal" to get id of every window' 2>/dev/null)
+    PANEL_WID=$(printf '%s\n' "$after" | tr ',' '\n' | tr -d ' ' | grep -vxF -f <(printf '%s\n' "$before" | tr ',' '\n' | tr -d ' ') | head -1)
+    [[ -n "$PANEL_WID" ]] && break
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+
+  if [[ -z "$PANEL_WID" ]]; then
+    log_debug "open_panel: could not identify the panel window"
+    printf '  Reference panel: opened but could not be tracked (it will not auto-place).\n'
+    return 0
+  fi
+  log_debug "open_panel: panel window id=$PANEL_WID"
+  return 0
+}
+
+close_panel() {
+  panel_is_alive || { PANEL_WID=""; return 0; }
+  osascript - "$PANEL_WID" <<'OSA' >/dev/null 2>&1
+on run argv
+  set theID to (item 1 of argv) as integer
+  tell application "Terminal"
+    try
+      close window id theID
+    end try
+  end tell
+end run
+OSA
+  PANEL_WID=""
+}
+
 retile() {
   retile_to_display ""
 }
@@ -700,15 +858,19 @@ OSA
   #    Emits one "winID L T W H" line per window (top-left points).
   local _plan
   _plan=$(mktemp)
-  osascript -l JavaScript - "${TILE_IDS[@]}" "$target_display" > "$_plan" <<'JXA'
+  osascript -l JavaScript - "${TILE_IDS[@]}" "$target_display" "$RESERVE_LEFT" > "$_plan" <<'JXA'
 function run(argv) {
   ObjC.import('AppKit');
   var ids = [], target = "";
-  for (var i = 0; i < argv.length - 1; i++) {
+  // The last TWO argv entries are the target display and the left reservation,
+  // so the id scan stops short of both. A numeric target like "1" would
+  // otherwise parseInt straight into the window-id list.
+  for (var i = 0; i < argv.length - 2; i++) {
     var v = parseInt(argv[i], 10);
     if (!isNaN(v)) ids.push(v);
   }
-  target = argv[argv.length - 1];
+  target = argv[argv.length - 2];
+  var reserveLeft = parseInt(argv[argv.length - 1], 10) || 0;
   var n = ids.length; if (n === 0) return "";
 
   var screens = $.NSScreen.screens, D = parseInt(screens.count, 10);
@@ -765,16 +927,33 @@ function run(argv) {
   var counts = targets.map(function(_, i){ return base + (i < rem ? 1 : 0); });
 
   var lines = [], idx = 0;
+
+  // The reference panel owns a strip down the left of the FIRST target display
+  // (leftmost, since targets are sorted by posX). Gating on the first target
+  // rather than on isMain matters: with an external attached, a bare `tile`
+  // deliberately skips the main display, so an isMain gate would leave the
+  // reservation somewhere the fleet never tiles. Emitting the panel's own rect
+  // from the same numbers the grid uses is what keeps the strip and the panel
+  // from drifting apart — one calculation, not two.
+  if (reserveLeft > 0) {
+    var p = targets[0];
+    lines.push("PANEL " + Math.round(p.L) + " " + Math.round(p.T) + " " +
+               Math.round(reserveLeft) + " " + Math.round(p.B - p.T));
+  }
+
   for (var t = 0; t < T2; t++) {
     var k = counts[t]; if (k === 0) continue;
-    var d = targets[t], dw = d.R - d.L, dh = d.B - d.T;
+    var d = targets[t];
+    // Only the first target gives up space; the rest tile edge to edge.
+    var dL = (t === 0 && reserveLeft > 0) ? d.L + reserveLeft : d.L;
+    var dw = d.R - dL, dh = d.B - d.T;
     var cols = Math.ceil(Math.sqrt(k)), rows = Math.ceil(k / cols);
     var cellH = dh / rows;
     for (var row = 0; row < rows; row++) {
       var inRow = Math.min(cols, k - row * cols), cellW = dw / inRow;
       for (var c = 0; c < inRow; c++) {
         lines.push(ids[idx++] + " " +
-                   Math.round(d.L + c * cellW) + " " +
+                   Math.round(dL + c * cellW) + " " +
                    Math.round(d.T + row * cellH) + " " +
                    Math.round(cellW) + " " + Math.round(cellH));
       }
@@ -788,6 +967,18 @@ JXA
   local id L T W H
   while read -r id L T W H; do
     [[ -z "$id" ]] && continue
+    # The plan's "PANEL" line carries the reserved strip's rect rather than a
+    # window id, because the JXA that lays out the grid is also what decides how
+    # wide the strip is. Swap in the live panel window; if the panel isn't open
+    # the strip is simply left empty rather than handing "PANEL" to AppleScript,
+    # which would fail its `as integer` coercion.
+    if [[ "$id" == "PANEL" ]]; then
+      if [[ -n "$PANEL_WID" ]] && panel_is_alive; then
+        id="$PANEL_WID"
+      else
+        continue
+      fi
+    fi
     osascript - "$id" "$L" "$T" "$W" "$H" <<'OSA'
 on run argv
   set theID to (item 1 of argv) as integer
@@ -1059,13 +1250,14 @@ show_menu() {
   NEW       new <name> create project + open Claude
   REMOVE    del <n>    remove project from list
   ADD       add <path> add existing folder to list
-  REFRESH   refresh    rescan Claude Projects for new/renamed/removed folders
+  REFRESH   refresh    ask about new folders, drop ones that are gone
   CLOSE     close <n>  close an open Claude window
   ADOPT     adopt      detect & manage claude windows opened by hand
   TILE      tile       re-tile all open windows
   SEND      send <monitor>  move all windows to monitor + set as priority
                        (main|1|2|...) → future new windows open there
   MENU      menu       toggle tiling the launcher menu window itself
+  REF       ref        reopen the reference panel (ref off hides it)
   SWEEP     sweep      close leftover windows whose claude already exited
   EXIT      exit       close all Claude windows (launcher stays)
   EXIT ALL  exit all   close all windows + quit launcher
@@ -1185,6 +1377,11 @@ do_add() {
     echo "  not a folder: $path"
     return
   fi
+  # Drop a trailing slash so the path matches what `refresh` and the ignore
+  # list store (a folder glob always yields it without one).
+  [[ "$path" != "/" ]] && path="${path%/}"
+  # Adding a folder by hand overrides an earlier no / `del`.
+  unignore_path "$path"
   local p
   for p in "${projects[@]}"; do
     if [[ "$p" == "$path" ]]; then
@@ -1216,6 +1413,8 @@ do_new() {
   else
     mkdir -p "$path" && echo "  created: $path"
   fi
+  # Creating it by name overrides an earlier no / `del` for the same folder.
+  unignore_path "$path"
   local p already=0
   for p in "${projects[@]}"; do
     [[ "$p" == "$path" ]] && already=1 && break
@@ -1262,6 +1461,8 @@ do_del() {
   fi
   local removed
   removed="$(basename "${projects[$i]}")"
+  # Remember it, or the next `refresh` would offer the folder right back.
+  ignore_path "${projects[$i]}"
   local -a NP=()
   local j
   for j in "${!projects[@]}"; do
@@ -1274,32 +1475,12 @@ do_del() {
   show_projects
 }
 
-# Scan BASE_DIR for new top-level project folders not yet tracked, and
-# optionally drop tracked paths that no longer exist (e.g. after renaming or
-# moving a project folder in Finder -- like fall2026 being reorganized into
-# school). Startup always passes 0 (add-only) so a temporarily-unavailable
-# folder (an unmounted drive, say) isn't silently dropped; the manual
-# `refresh` command passes 1 to also prune dead entries. Results are reported
-# via the global ADDED_NAMES/REMOVED_NAMES arrays (same side-channel pattern
-# as LAST_ADOPTED for adopt_existing).
-sync_projects() {
-  local prune_dead="$1"
-  ADDED_NAMES=()
-  REMOVED_NAMES=()
-
-  if [[ "$prune_dead" == "1" ]]; then
-    local -a NP=()
-    local p
-    for p in "${projects[@]}"; do
-      if [[ -d "$p" ]]; then
-        NP+=("$p")
-      else
-        REMOVED_NAMES+=("$(basename "$p")")
-      fi
-    done
-    projects=("${NP[@]}")
-  fi
-
+# Collect top-level folders in BASE_DIR that are neither in the list nor on the
+# ignore list into the global UNLISTED_DIRS array (full paths). Hidden folders
+# never match the glob. Global rather than echoed for the same subshell reason
+# as LAST_ADOPTED -- call it directly, never inside $(...).
+find_unlisted_dirs() {
+  UNLISTED_DIRS=()
   local dir found q
   for dir in "$BASE_DIR"/*/; do
     [[ -d "$dir" ]] || continue
@@ -1308,10 +1489,57 @@ sync_projects() {
     for q in "${projects[@]}"; do
       [[ "$q" == "$dir" ]] && found=1 && break
     done
-    if [[ $found -eq 0 ]]; then
-      projects+=("$dir")
-      ADDED_NAMES+=("$(basename "$dir")")
+    [[ $found -eq 1 ]] && continue
+    is_ignored "$dir" && continue
+    UNLISTED_DIRS+=("$dir")
+  done
+}
+
+# Drop tracked paths that no longer exist (e.g. after renaming or moving a
+# project folder in Finder -- like fall2026 being reorganized into school),
+# then ask about each unlisted, non-ignored folder in BASE_DIR: y adds it,
+# anything else puts it on the ignore list so it's never asked about again.
+# Nothing is ever added without a yes, because Claude sessions create scratch
+# folders and sibling repos in BASE_DIR mid-work. Only the manual `refresh`
+# runs this -- startup just prints a hint -- so a temporarily-unavailable folder
+# (an unmounted drive, say) isn't silently dropped either. Results are reported
+# via the global ADDED_NAMES/REMOVED_NAMES arrays (same side-channel pattern
+# as LAST_ADOPTED for adopt_existing).
+sync_projects() {
+  ADDED_NAMES=()
+  REMOVED_NAMES=()
+
+  local -a NP=()
+  local p
+  for p in "${projects[@]}"; do
+    if [[ -d "$p" ]]; then
+      NP+=("$p")
+    else
+      REMOVED_NAMES+=("$(basename "$p")")
     fi
+  done
+  projects=("${NP[@]}")
+
+  find_unlisted_dirs
+  local dir name ans
+  for dir in "${UNLISTED_DIRS[@]}"; do
+    name="$(basename "$dir")"
+    printf '  add "%s" to your list? [y/N] ' "$name"
+    # A failed read (Ctrl-D, a stray signal) is not an answer: stop asking and
+    # leave the remaining folders alone rather than ignoring them all.
+    if ! IFS= read -r ans; then
+      echo
+      break
+    fi
+    case "$ans" in
+      [yY]*)
+        projects+=("$dir")
+        ADDED_NAMES+=("$name")
+        ;;
+      *)
+        ignore_path "$dir"
+        ;;
+    esac
   done
 
   if [[ ${#ADDED_NAMES[@]} -gt 0 || ${#REMOVED_NAMES[@]} -gt 0 ]]; then
@@ -1319,10 +1547,10 @@ sync_projects() {
   fi
 }
 
-# Manual `refresh` / `sync` command: adds new top-level project folders AND
-# prunes tracked paths that no longer exist, with a full report.
+# Manual `refresh` / `sync` command: prunes tracked paths that no longer exist,
+# asks about new top-level folders, then prints a full report.
 do_refresh() {
-  sync_projects 1
+  sync_projects
   local n
   for n in "${REMOVED_NAMES[@]}"; do
     echo "  removed (folder no longer exists): $n"
@@ -1424,15 +1652,6 @@ check_full_disk_access() {
 seed_config_if_missing
 load_projects
 
-# Pick up any project folders that were added directly in Finder (or by a
-# fresh `git clone`, etc.) since the list was last saved. Add-only here --
-# never prunes on startup -- so nothing gets silently dropped just because a
-# folder is momentarily unavailable; run `refresh` by hand to also prune.
-sync_projects 0
-if [[ ${#ADDED_NAMES[@]} -gt 0 ]]; then
-  echo "  found ${#ADDED_NAMES[@]} new project folder(s): ${ADDED_NAMES[*]}"
-fi
-
 # Remember our own window so we can refocus it after opening/closing others.
 # Identify the launcher's OWN window. This used to be `id of front window`,
 # which is a guess: if anything else was frontmost at startup we would adopt the
@@ -1477,6 +1696,12 @@ OSA
 check_accessibility
 check_full_disk_access
 
+# Open the reference panel before adopting anything, so the strip is occupied by
+# the time the first `tile` runs. adopt_existing ignores it on its own (no
+# `claude` process on its tty), so the ordering is safe either way — this just
+# means the panel is there from the first frame rather than the second.
+open_panel
+
 # Adopt any claude windows that were already open before the launcher started,
 # so they appear in the window list and can be managed straight away. We only
 # register them here (no auto-tiling) to avoid rearranging windows you've
@@ -1499,6 +1724,15 @@ trap 'log_debug "ignored SIGTERM"; true' SIGTERM
 trap 'log_debug "ignored SIGPIPE"; true' SIGPIPE
 
 show_menu
+
+# Startup never adds folders to the list on its own -- Claude sessions create
+# scratch folders and sibling repos in BASE_DIR mid-work, and those aren't
+# projects. Just mention any unlisted, non-ignored ones and let `refresh` ask.
+# Printed after show_menu, whose `clear` would otherwise wipe it.
+find_unlisted_dirs
+if [[ ${#UNLISTED_DIRS[@]} -gt 0 ]]; then
+  echo "  ${#UNLISTED_DIRS[@]} folder(s) in $(basename "$BASE_DIR") aren't in your list — type 'refresh' to review."
+fi
 
 # ---- Main REPL -------------------------------------------------------------
 eof_streak=0
@@ -1584,6 +1818,23 @@ while true; do
       else
         TILE_CONTROL=1
         echo "  menu window tiling: ON (menu window gets its own grid cell)"
+      fi
+      retile
+      focus_control
+      ;;
+    ref|reference|panel)
+      # `ref off` gives the strip back to the terminals for this session; `ref`
+      # on its own reopens the panel, which also picks up any edits to the
+      # markdown since it is re-rendered on open.
+      if [[ "$rest" == "off" || "$rest" == "hide" ]]; then
+        close_panel
+        RESERVE_LEFT=0
+        echo "  reference panel: OFF (terminals tile full width)"
+      else
+        RESERVE_LEFT="${CLAUDE_LAUNCH_RESERVE_LEFT:-400}"
+        close_panel
+        open_panel
+        echo "  reference panel: ON (${RESERVE_LEFT}pt reserved on the left)"
       fi
       retile
       focus_control

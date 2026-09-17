@@ -124,6 +124,33 @@ across all displays and reserves that strip on every one of them.
 The consequence is a small, uniform empty band at the bottom of every display. That
 is intentional — it is the Dock's landing zone.
 
+**Reference panel strip, on the first target display.** Unlike the two above, this
+one is vertical. `RESERVE_LEFT` (default 400 points, `0` disables) carves a column
+off the **left edge of the first display the fleet tiles onto**, and a Terminal
+window rendering `~/.claude-launch-reference.md` is placed in it (a personal
+document, kept in `$HOME` alongside the other launcher state rather than in this
+repo). Point `CLAUDE_LAUNCH_PANEL_DOC` at any markdown file to swap it. The
+grid then divides only the width that remains, so terminals shift right and shrink
+rather than sliding under the panel.
+
+It is gated on the first *target* rather than on the main display on purpose: with
+an external monitor attached, a bare `tile` deliberately skips the main display
+(see "Automatic display selection" above), so a main-display gate would reserve a
+column on a screen the fleet never tiles to.
+
+The panel's own rectangle is emitted by the same layout pass that sizes the grid —
+a `PANEL L T W H` line at the top of the plan — so the strip and the window that
+fills it cannot drift apart.
+
+Override the width per-session:
+
+```bash
+CLAUDE_LAUNCH_RESERVE_LEFT=320 claude-all   # narrower
+CLAUDE_LAUNCH_RESERVE_LEFT=0   claude-all   # off, full-width tiling
+```
+
+or from inside the launcher with `ref` / `ref off`.
+
 ---
 
 ## Troubleshooting

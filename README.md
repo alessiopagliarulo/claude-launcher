@@ -1,5 +1,7 @@
 # Claude Launcher
 
+> **Archived (2026-09-17).** No longer maintained. I moved to a WezTerm + tmux setup, which replaces this launcher. The code stays here as-is.
+
 A single-file bash control panel for running many **Claude Code** sessions side by side on macOS.
 
 Open your projects by number and each one gets its own Terminal window running `claude` — automatically titled, automatically tiled into a grid sized to your real display geometry, and spread across your external monitors when you have them. The launcher stays running as a REPL, so the grid re-flows every time you open, close, or move something.
@@ -16,7 +18,7 @@ Open your projects by number and each one gets its own Terminal window running `
 
    open  1 2 3      close <n>     tile        send main|1|2
    new <name>       add <path>    del <n>     adopt   sweep
-   refresh          menu          exit        exit all
+   refresh          menu          ref         exit    exit all
 
   >
 ```
@@ -71,13 +73,14 @@ Then grant permissions, **and quit Terminal with ⌘Q and reopen it** (macOS onl
 | `base` | `root`, `projects` | Open Claude in the projects folder itself |
 | `new <name>` | `create`, `n` | Create a project folder, then offer to open it |
 | `add <path>` | `addproj`, `+` | Add an existing folder to the list |
-| `del <n>` | `delete`, `rm`, `remove`, `-` | Remove a project from the list |
-| `refresh` | `sync` | Rescan the base folder — add new folders, prune vanished ones |
+| `del <n>` | `delete`, `rm`, `remove`, `-` | Remove a project from the list (it won't be offered again) |
+| `refresh` | `sync` | Prune vanished folders, and ask about each new folder in the base folder — no means never ask again |
 | `close <n>` | `c <n>` | Close one window (kills `claude` first, so no "terminate?" sheet) |
 | `adopt` | `scan`, `detect`, `register` | Register Claude windows you opened by hand |
 | `tile` | `t`, `retile` | Re-tile everything |
 | `send <main\|1\|2\|N>` | `s <…>` | Move the fleet to a monitor, and make it the default |
 | `menu` | `m` | Toggle whether the launcher's own window joins the grid |
+| `ref` | `reference`, `panel` | Reopen the reference panel; `ref off` hides it and gives the strip back |
 | `sweep` | `cleanup` | Close leftover windows whose `claude` already died |
 | `exit` | `quit`, `q` | Close all Claude windows; launcher stays running |
 | `exit all` | | Close everything and quit the launcher |
@@ -156,7 +159,7 @@ docs/MULTI-MONITOR.md             display numbering and the send command
 docs/DEBUG-WITH-CLAUDE.md         repair guide written for an LLM
 ```
 
-Your real project list lives at `~/.claude-launch-projects.txt` and is not tracked here.
+Your real project list lives at `~/.claude-launch-projects.txt` and is not tracked here. New folders in the base folder are never added on their own — the launcher mentions them at startup, and `refresh` asks. Folders you decline or `del` are remembered in `~/.claude-launch-ignore.txt`.
 
 ## License
 
